@@ -1,2 +1,43 @@
 # CV-EdgeBoxing
 Collaborative computer vision project for machine-learning-based image edge detection and bounding-box annotation.
+
+## From-scratch PyTorch detector
+
+This repository includes a compact, educational object-detection pipeline implemented with PyTorch tensors and autograd. It initializes all weights randomly and does not use Ultralytics, pretrained weights, or the FathomNet dataset itself. The anchor-free detector predicts one object per grid cell; when multiple object centers fall in one cell, the assignment uses the last label in that image's annotation file.
+
+Install the small runtime dependencies:
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+Provide a YOLO-format `data.yaml` that points to your local exported dataset. For a train/test export, image directories conventionally use `images/train` and `images/test`; matching label directories are inferred as `labels/train` and `labels/test`. Each label text file has one normalized `class_id x_center y_center width height` row per object. Class names may be a YAML list or integer-keyed mapping:
+
+```yaml
+path: /path/to/fathomnet-export
+train: images/train
+test: images/test
+names: [species_a, species_b]
+```
+
+With only `train` and `test`, every training image is used for training and the test set is evaluated once after training; no validation split is created. If a separate `val` directory is explicitly present, it is used for validation and checkpoint selection, and test remains reserved for the final evaluation.
+
+Train from the repository root; the default device is CUDA when available, otherwise CPU:
+
+```bash
+python -m edgeboxing.train --data /path/to/data.yaml --epochs 20 --batch-size 8 --image-size 256
+```
+
+Checkpoints are saved under `runs/edgeboxing` by default (`last.pt`, and `best.pt` when a validation split is supplied). Run inference on a single image:
+
+```bash
+python -m edgeboxing.predict --checkpoint runs/edgeboxing/last.pt --image /path/to/image.jpg
+```
+
+Dataset exports and generated checkpoints are local inputs/artifacts and must not be committed to the repository.
+
+Run the focused synthetic-data tests with:
+
+```bash
+python -m pytest -q
+```
