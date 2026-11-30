@@ -2,7 +2,12 @@ import torch
 from PIL import Image
 
 from edgeboxing.data import YoloDetectionDataset, detection_collate, load_data_config
-from edgeboxing.inference import decode_predictions, nms, save_detection_overlay
+from edgeboxing.inference import (
+    decode_predictions,
+    load_detector,
+    nms,
+    save_detection_overlay,
+)
 from edgeboxing.loss import DetectionLoss
 from edgeboxing.model import TinyDetector
 
@@ -45,9 +50,62 @@ def test_detector_loss_backprop_and_decode():
     losses["loss"].backward()
     assert torch.isfinite(losses["loss"])
     assert model.network[-1].weight.grad is not None
+    assert predictions.shape[3] == model.num_slots == 3
     decoded = decode_predictions(predictions.detach(), confidence_threshold=0.0)
     assert len(decoded) == 2
     assert decoded[0].ndim == 2 and decoded[0].shape[1] == 6
+
+
+def test_loss_assigns_multiple_objects_in_same_cell_to_distinct_slots():
+    predictions = torch.zeros((1, 1, 1, 3, 7), requires_grad=True)
+    targets = [torch.tensor([
+        [0.0, 0.2, 0.2, 0.1, 0.1],
+        [1.0, 0.4, 0.4, 0.2, 0.2],
+    ])]
+
+    losses = DetectionLoss()(predictions, targets)
+    expected_boxes = torch.tensor([
+        [0.2, 0.2, 0.1, 0.1],
+        [0.4, 0.4, 0.2, 0.2],
+    ])
+    expected_box_loss = 0.5 * (expected_boxes - 0.5).square().mean()
+    assert torch.allclose(losses["box"], expected_box_loss)
+    losses["loss"].backward()
+    assert predictions.grad is not None
+    assert predictions.grad[0, 0, 0, :2].abs().sum() > 0
+
+
+def test_loss_rejects_more_same_cell_objects_than_prediction_slots():
+    predictions = torch.zeros((1, 1, 1, 3, 6))
+    targets = [torch.tensor([
+        [0.0, 0.2, 0.2, 0.1, 0.1],
+        [0.0, 0.3, 0.3, 0.1, 0.1],
+        [0.0, 0.4, 0.4, 0.1, 0.1],
+        [0.0, 0.5, 0.5, 0.1, 0.1],
+    ])]
+    try:
+        DetectionLoss()(predictions, targets)
+    except ValueError as error:
+        assert "more than 3 objects" in str(error)
+    else:
+        raise AssertionError("Expected over-capacity cell assignment to fail")
+
+
+def test_legacy_single_slot_checkpoint_still_loads(tmp_path):
+    legacy_model = TinyDetector(num_classes=1, num_slots=1)
+    checkpoint_path = tmp_path / "legacy.pt"
+    torch.save({
+        "model": legacy_model.state_dict(),
+        "num_classes": 1,
+        "class_names": ["fish"],
+        "image_size": 32,
+    }, checkpoint_path)
+
+    model, class_names, image_size = load_detector(checkpoint_path)
+    assert model.num_slots == 1
+    assert class_names == ["fish"]
+    assert image_size == 32
+    assert model(torch.rand(1, 3, 32, 32)).shape[3] == 1
 
 
 def test_nms_suppresses_overlapping_boxes():

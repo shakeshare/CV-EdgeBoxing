@@ -3,7 +3,7 @@ Collaborative computer vision project for machine-learning-based image edge dete
 
 ## From-scratch PyTorch detector
 
-This repository includes a compact, educational object-detection pipeline implemented with PyTorch tensors and autograd. It initializes all weights randomly and does not use Ultralytics, pretrained weights, or the FathomNet dataset itself. The anchor-free detector predicts one object per grid cell; when multiple object centers fall in one cell, the assignment uses the last label in that image's annotation file.
+This repository includes a compact, educational object-detection pipeline implemented with PyTorch tensors and autograd. It initializes all weights randomly and does not use Ultralytics, pretrained weights, or the FathomNet dataset itself. The anchor-free detector predicts up to three objects per grid cell using independent prediction slots. If a cell contains more labeled object centers than slots, training reports an explicit error instead of silently discarding annotations.
 
 Install the small runtime dependencies:
 
@@ -35,6 +35,10 @@ python -m edgeboxing.predict --checkpoint runs/edgeboxing/last.pt --image /path/
 ```
 
 The output is `/path/to/image_detections.png`. Set `--output /path/to/result.png` to choose another location. The original image is never overwritten; each detection is drawn as a box with its class name and confidence score.
+
+The detector remains a small single-scale educational model. A higher slot capacity fixes annotation overwrites for up to three same-cell objects, but does not guarantee better performance on the real dataset. No FathomNet data was available here, so no real-world recognition-rate improvement has been measured.
+
+Preprocessing still resizes images directly to a square, which can distort object shape; changing that safely requires coordinated label and inference coordinate transforms and is outside this focused assignment fix. Inference retains configurable confidence and IoU thresholds (`--confidence` and `--iou`).
 
 Dataset exports and generated checkpoints are local inputs/artifacts and must not be committed to the repository.
 

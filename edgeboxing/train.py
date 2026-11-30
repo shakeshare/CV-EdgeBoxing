@@ -62,6 +62,7 @@ def train(data_yaml, output_dir, epochs=20, batch_size=8, image_size=256,
             "epoch": epoch,
             "model": model.state_dict(),
             "num_classes": len(class_names),
+            "num_slots": model.num_slots,
             "class_names": class_names,
             "image_size": image_size,
         }
