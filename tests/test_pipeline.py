@@ -2,7 +2,7 @@ import torch
 from PIL import Image
 
 from edgeboxing.data import YoloDetectionDataset, detection_collate, load_data_config
-from edgeboxing.inference import decode_predictions, nms
+from edgeboxing.inference import decode_predictions, nms, save_detection_overlay
 from edgeboxing.loss import DetectionLoss
 from edgeboxing.model import TinyDetector
 
@@ -54,3 +54,28 @@ def test_nms_suppresses_overlapping_boxes():
     boxes = torch.tensor([[0.0, 0.0, 1.0, 1.0], [0.05, 0.05, 0.95, 0.95]])
     keep = nms(boxes, torch.tensor([0.9, 0.8]), iou_threshold=0.5)
     assert keep.tolist() == [0]
+
+
+def test_overlay_saves_annotated_copy_without_changing_source(tmp_path):
+    source = tmp_path / "source.png"
+    Image.new("RGB", (80, 60), (0, 0, 0)).save(source)
+    detections = torch.tensor([[0.2, 0.2, 0.8, 0.8, 0.93, 0.0]])
+    output = save_detection_overlay(source, detections, ["fish"])
+
+    assert output == tmp_path / "source_detections.png"
+    assert source.exists()
+    with Image.open(source) as original, Image.open(output) as annotated:
+        assert original.size == annotated.size == (80, 60)
+        assert original.getpixel((16, 20)) == (0, 0, 0)
+        assert annotated.getpixel((16, 20)) != (0, 0, 0)
+
+
+def test_overlay_rejects_output_that_would_overwrite_source(tmp_path):
+    source = tmp_path / "source.png"
+    Image.new("RGB", (16, 16)).save(source)
+    try:
+        save_detection_overlay(source, torch.zeros((0, 6)), ["fish"], source)
+    except ValueError as error:
+        assert "overwrite" in str(error)
+    else:
+        raise AssertionError("Expected output path collision to be rejected")

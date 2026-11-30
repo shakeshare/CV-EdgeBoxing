@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import torch
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from .data import _image_tensor
 from .model import TinyDetector
@@ -88,3 +88,43 @@ def predict_image(model, image_path, image_size, device="cpu",
     return decode_predictions(
         model(tensor), confidence_threshold, iou_threshold
     )[0]
+
+
+def save_detection_overlay(image_path, detections, class_names, output_path=None):
+    """Draw normalized xyxy detections and save without modifying the source image."""
+    image_path = Path(image_path)
+    if output_path is None:
+        output_path = image_path.with_name(f"{image_path.stem}_detections.png")
+    else:
+        output_path = Path(output_path)
+    if image_path.resolve() == output_path.resolve():
+        raise ValueError("Overlay output path must not overwrite the input image")
+
+    with Image.open(image_path) as source:
+        image = source.convert("RGB")
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default()
+    width, height = image.size
+    line_width = max(2, round(min(width, height) / 200))
+
+    for x1, y1, x2, y2, score, class_id in detections.tolist():
+        left = round(max(0.0, min(1.0, x1)) * (width - 1))
+        top = round(max(0.0, min(1.0, y1)) * (height - 1))
+        right = round(max(0.0, min(1.0, x2)) * (width - 1))
+        bottom = round(max(0.0, min(1.0, y2)) * (height - 1))
+        color = (255, 64, 32)
+        draw.rectangle((left, top, right, bottom), outline=color, width=line_width)
+        label = f"{class_names[int(class_id)]} {score:.2f}"
+        text_bounds = draw.textbbox((0, 0), label, font=font)
+        text_width = text_bounds[2] - text_bounds[0]
+        text_height = text_bounds[3] - text_bounds[1]
+        label_top = top if top >= text_height + 4 else min(height - text_height - 4, bottom)
+        draw.rectangle(
+            (left, label_top, min(width - 1, left + text_width + 6), label_top + text_height + 4),
+            fill=color,
+        )
+        draw.text((left + 3, label_top + 2), label, fill=(255, 255, 255), font=font)
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    image.save(output_path)
+    return output_path
