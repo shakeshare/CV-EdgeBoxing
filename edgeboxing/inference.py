@@ -31,8 +31,12 @@ def nms(boxes, scores, iou_threshold=0.45):
 
 
 def decode_predictions(predictions, confidence_threshold=0.25, iou_threshold=0.45):
-    """Decode ``[B, H, W, 5 + classes]`` model output into normalized xyxy detections."""
-    batch, grid_h, grid_w, _ = predictions.shape
+    """Decode ``[B, H, W, slots, 5 + classes]`` output to normalized xyxy boxes."""
+    if predictions.ndim == 4:
+        predictions = predictions.unsqueeze(-2)
+    if predictions.ndim != 5:
+        raise ValueError("predictions must have four or five dimensions")
+    _, grid_h, grid_w, _, _ = predictions.shape
     results = []
     for image_predictions in predictions:
         objectness = image_predictions[..., 0].sigmoid()
@@ -46,14 +50,16 @@ def decode_predictions(predictions, confidence_threshold=0.25, iou_threshold=0.4
             indexing="ij",
         )
         centers = torch.stack(
-            ((cols + image_predictions[..., 1].sigmoid()) / grid_w,
-             (rows + image_predictions[..., 2].sigmoid()) / grid_h),
+            ((cols[..., None] + image_predictions[..., 1].sigmoid()) / grid_w,
+             (rows[..., None] + image_predictions[..., 2].sigmoid()) / grid_h),
             dim=-1,
         )
         sizes = image_predictions[..., 3:5].sigmoid()
         boxes = torch.cat((centers - sizes / 2, centers + sizes / 2), dim=-1).clamp(0, 1)
-        selected = scores >= confidence_threshold
-        boxes, scores, class_ids = boxes[selected], scores[selected], class_ids[selected]
+        selected = scores.reshape(-1) >= confidence_threshold
+        boxes = boxes.reshape(-1, 4)[selected]
+        scores = scores.reshape(-1)[selected]
+        class_ids = class_ids.reshape(-1)[selected]
         if not scores.numel():
             results.append(predictions.new_zeros((0, 6)))
             continue
@@ -74,7 +80,9 @@ def decode_predictions(predictions, confidence_threshold=0.25, iou_threshold=0.4
 
 def load_detector(checkpoint_path, device="cpu"):
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
-    model = TinyDetector(checkpoint["num_classes"]).to(device)
+    model = TinyDetector(
+        checkpoint["num_classes"], num_slots=checkpoint.get("num_slots", 1)
+    ).to(device)
     model.load_state_dict(checkpoint["model"])
     model.eval()
     return model, checkpoint["class_names"], checkpoint["image_size"]
