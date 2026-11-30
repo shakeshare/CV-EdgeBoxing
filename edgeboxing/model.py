@@ -2,6 +2,9 @@ import torch
 from torch import nn
 
 
+DEFAULT_NUM_SLOTS = 4
+
+
 class ConvBlock(nn.Sequential):
     def __init__(self, in_channels, out_channels, stride=1):
         super().__init__(
@@ -14,7 +17,7 @@ class ConvBlock(nn.Sequential):
 class TinyDetector(nn.Module):
     """Randomly initialized anchor-free grid detector with multiple cell slots."""
 
-    def __init__(self, num_classes, num_slots=3):
+    def __init__(self, num_classes, num_slots=DEFAULT_NUM_SLOTS):
         super().__init__()
         if num_classes < 1:
             raise ValueError("num_classes must be positive")

@@ -1,3 +1,7 @@
+from contextlib import redirect_stdout
+import io
+import warnings
+
 import torch
 from PIL import Image
 
@@ -10,6 +14,11 @@ from edgeboxing.inference import (
 )
 from edgeboxing.loss import DetectionLoss
 from edgeboxing.model import TinyDetector
+from edgeboxing.train import (
+    restore_training_checkpoint,
+    save_checkpoint_atomic,
+    train as train_detector,
+)
 
 
 def test_yolo_dataset_and_config(tmp_path):
@@ -50,14 +59,14 @@ def test_detector_loss_backprop_and_decode():
     losses["loss"].backward()
     assert torch.isfinite(losses["loss"])
     assert model.network[-1].weight.grad is not None
-    assert predictions.shape[3] == model.num_slots == 3
+    assert predictions.shape[3] == model.num_slots == 4
     decoded = decode_predictions(predictions.detach(), confidence_threshold=0.0)
     assert len(decoded) == 2
     assert decoded[0].ndim == 2 and decoded[0].shape[1] == 6
 
 
 def test_loss_assigns_multiple_objects_in_same_cell_to_distinct_slots():
-    predictions = torch.zeros((1, 1, 1, 3, 7), requires_grad=True)
+    predictions = torch.zeros((1, 1, 1, 4, 7), requires_grad=True)
     targets = [torch.tensor([
         [0.0, 0.2, 0.2, 0.1, 0.1],
         [1.0, 0.4, 0.4, 0.2, 0.2],
@@ -76,17 +85,18 @@ def test_loss_assigns_multiple_objects_in_same_cell_to_distinct_slots():
 
 
 def test_loss_rejects_more_same_cell_objects_than_prediction_slots():
-    predictions = torch.zeros((1, 1, 1, 3, 6))
+    predictions = torch.zeros((1, 1, 1, 4, 6))
     targets = [torch.tensor([
         [0.0, 0.2, 0.2, 0.1, 0.1],
         [0.0, 0.3, 0.3, 0.1, 0.1],
         [0.0, 0.4, 0.4, 0.1, 0.1],
         [0.0, 0.5, 0.5, 0.1, 0.1],
+        [0.0, 0.6, 0.6, 0.1, 0.1],
     ])]
     try:
         DetectionLoss()(predictions, targets)
     except ValueError as error:
-        assert "more than 3 objects" in str(error)
+        assert "more than 4 objects" in str(error)
     else:
         raise AssertionError("Expected over-capacity cell assignment to fail")
 
@@ -106,6 +116,94 @@ def test_legacy_single_slot_checkpoint_still_loads(tmp_path):
     assert class_names == ["fish"]
     assert image_size == 32
     assert model(torch.rand(1, 3, 32, 32)).shape[3] == 1
+
+
+def test_training_checkpoint_saves_optimizer_and_restores_resume_state(tmp_path):
+    model = TinyDetector(num_classes=1)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    predictions = model(torch.rand(1, 3, 32, 32))
+    predictions.sum().backward()
+    optimizer.step()
+    checkpoint = {
+        "epoch": 5,
+        "model": model.state_dict(),
+        "optimizer_state_dict": optimizer.state_dict(),
+        "best_val_loss": 0.75,
+        "num_classes": 1,
+        "num_slots": model.num_slots,
+        "class_names": ["fish"],
+        "image_size": 32,
+    }
+    path = tmp_path / "nested" / "last.pt"
+    save_checkpoint_atomic(path, checkpoint)
+
+    restored_model = TinyDetector(num_classes=1, num_slots=model.num_slots)
+    restored_optimizer = torch.optim.AdamW(restored_model.parameters(), lr=0.1)
+    loaded = torch.load(path, map_location="cpu", weights_only=False)
+    epoch, best_loss = restore_training_checkpoint(
+        loaded, restored_model, restored_optimizer, ["fish"], 32
+    )
+    assert epoch == 5 and best_loss == 0.75
+    assert len(restored_optimizer.state) == len(optimizer.state)
+    for key, value in model.state_dict().items():
+        assert torch.equal(value, restored_model.state_dict()[key])
+    assert list(path.parent.iterdir()) == [path]
+
+
+def test_resume_without_optimizer_state_warns_and_resets_optimizer():
+    model = TinyDetector(num_classes=1)
+    optimizer = torch.optim.AdamW(model.parameters())
+    checkpoint = {
+        "epoch": 2,
+        "model": model.state_dict(),
+        "num_classes": 1,
+        "num_slots": model.num_slots,
+        "class_names": ["fish"],
+        "image_size": 32,
+    }
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        epoch, _ = restore_training_checkpoint(
+            checkpoint, model, optimizer, ["fish"], 32
+        )
+    assert epoch == 2
+    assert len(optimizer.state) == 0
+    assert len(caught) == 1
+    assert "optimizer state" in str(caught[0].message)
+
+
+def test_training_resumes_at_next_epoch_and_evaluates_test_afterward(tmp_path):
+    for split in ("train", "test"):
+        image_dir = tmp_path / "images" / split
+        label_dir = tmp_path / "labels" / split
+        image_dir.mkdir(parents=True)
+        label_dir.mkdir(parents=True)
+        Image.new("RGB", (24, 20), (40, 80, 120)).save(image_dir / "sample.png")
+        (label_dir / "sample.txt").write_text(
+            "0 0.5 0.5 0.2 0.2\n", encoding="utf-8"
+        )
+    config = tmp_path / "data.yaml"
+    config.write_text(
+        "path: .\ntrain: images/train\ntest: images/test\nnames: [fish]\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "checkpoints"
+
+    training_output = io.StringIO()
+    with redirect_stdout(training_output):
+        train_detector(config, output, epochs=1, batch_size=1, image_size=32, device="cpu")
+        first_checkpoint = torch.load(output / "last.pt", map_location="cpu", weights_only=False)
+        assert first_checkpoint["epoch"] == 1
+        assert "optimizer_state_dict" in first_checkpoint
+        train_detector(
+            config, output, epochs=2, batch_size=1, image_size=32, device="cpu",
+            resume=output / "last.pt",
+        )
+    resumed_checkpoint = torch.load(output / "last.pt", map_location="cpu", weights_only=False)
+    assert resumed_checkpoint["epoch"] == 2
+    assert resumed_checkpoint["num_slots"] == 4
+    assert "epoch 2/2" in training_output.getvalue()
+    assert "final test_loss=" in training_output.getvalue()
 
 
 def test_nms_suppresses_overlapping_boxes():
