@@ -28,11 +28,13 @@ Train from the repository root; the default device is CUDA when available, other
 python -m edgeboxing.train --data /path/to/data.yaml --epochs 20 --batch-size 8 --image-size 256
 ```
 
-Checkpoints are saved under `runs/edgeboxing` by default (`last.pt`, and `best.pt` when a validation split is supplied). Run inference on a single image:
+Checkpoints are saved under `runs/edgeboxing` by default (`last.pt`, and `best.pt` when a validation split is supplied). Run inference on a single image; a separate annotated PNG is saved beside the input by default:
 
 ```bash
 python -m edgeboxing.predict --checkpoint runs/edgeboxing/last.pt --image /path/to/image.jpg
 ```
+
+The output is `/path/to/image_detections.png`. Set `--output /path/to/result.png` to choose another location. The original image is never overwritten; each detection is drawn as a box with its class name and confidence score.
 
 Dataset exports and generated checkpoints are local inputs/artifacts and must not be committed to the repository.
 
