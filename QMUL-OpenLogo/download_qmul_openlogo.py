@@ -19,6 +19,7 @@ ARCHIVES = (
      '822f3635c9257d36767cafad4e64903e3e3c7effe49342ed4f56639e439519b0'),
 )
 SPLIT_COUNTS = {'train': 15_975, 'val': 2_777, 'test': 8_331}
+DEFAULT_OUTPUT = Path(__file__).resolve().parent
 
 
 @contextmanager
@@ -131,7 +132,10 @@ def verify_splits(output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('-o', '--output', type=Path, default=Path('QMUL-OpenLogo'), help='destination directory')
+    parser.add_argument(
+        '-o', '--output', type=Path, default=DEFAULT_OUTPUT,
+        help='destination directory (defaults to this QMUL-OpenLogo directory)',
+    )
     parser.add_argument('--download-only', action='store_true', help='keep verified archives without extracting')
     args = parser.parse_args()
     output = args.output.expanduser().resolve()

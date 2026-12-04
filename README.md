@@ -50,6 +50,41 @@ Preprocessing still resizes images directly to a square, which can distort objec
 
 Dataset exports and generated checkpoints are local inputs/artifacts and must not be committed to the repository.
 
+## QMUL-OpenLogo Ultralytics pipeline
+
+Install the runtime dependencies, including Ultralytics `>=8.4.50,<9` (the trainer uses
+`cls_pw`, which is not supported by earlier 8.x releases):
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+From the repository root, download and verify the official dataset. The downloader and trainer
+default to the same `QMUL-OpenLogo` directory; when using a custom destination, pass it to both:
+
+```bash
+python QMUL-OpenLogo/download_qmul_openlogo.py
+# Or: python QMUL-OpenLogo/download_qmul_openlogo.py --output /data/QMUL-OpenLogo
+python QMUL-OpenLogo/train_openlogo.py --prepare-only
+# For a custom destination, add: --data-root /data/QMUL-OpenLogo
+```
+
+Training prepares only the official train and validation annotations. Class IDs come exclusively
+from usable training boxes; an unseen validation or test class is an error. Test annotations are
+not read or converted during preparation or ordinary training/resume. Validation runs every epoch
+by default to select the best checkpoint (`--no-val` disables it). To evaluate the held-out test
+set as a final, explicit step, opt in with `--eval-test`; the evaluation uses the saved training
+image size, batch size, worker count, and device unless `--device` is explicitly supplied:
+
+```bash
+python QMUL-OpenLogo/train_openlogo.py --epochs 150 --eval-test
+python QMUL-OpenLogo/train_openlogo.py --resume --name logo_2h --eval-test
+```
+
+Use the same `--data-root /data/QMUL-OpenLogo` option on the trainer when the downloader used a
+custom `--output`. Prepared YOLO files are safely regenerated in the derived `dataset_yolo`
+directory; the downloaded source images and annotations are left untouched.
+
 Run the focused synthetic-data tests with:
 
 ```bash

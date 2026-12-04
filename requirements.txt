@@ -1,3 +1,4 @@
 torch>=2.0
 Pillow>=9.0
 PyYAML>=6.0
+ultralytics>=8.4.50,<9

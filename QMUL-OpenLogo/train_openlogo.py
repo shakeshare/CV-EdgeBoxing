@@ -7,16 +7,15 @@ import math
 import os
 from pathlib import Path
 import shutil
+import tempfile
 import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parent
-ORIGINAL = ROOT / 'openlogo'
-DATASET = ROOT / 'dataset_yolo'
-DATA_YAML = DATASET / 'data.yaml'
 RUNS = ROOT / 'runs'
 WEIGHTS = ROOT / 'weights'
 EXPECTED_SIZES = {'train': 15975, 'val': 2777, 'test': 8331}
+PREPARATION_VERSION = 1
 
 # Logo appearance is rigid in shape, colour and lettering, so the stock Ultralytics recipe (mosaic on
 # every epoch, RandAugment, erasing up to 40% of the image, strong saturation jitter) removes the very
@@ -40,12 +39,14 @@ def read_annotation(path):
         raise ValueError(f'Invalid image dimensions in {path}')
 
     boxes = []
+    object_names = set()
     original_count = 0
     clipped_count = 0
     for obj in annotation.findall('object'):
         name = obj.findtext('name', '').strip()
         if not name:
             raise ValueError(f'Missing class name in {path}')
+        object_names.add(name)
         original_count += 1
         coords = tuple(
             float(obj.findtext(f'bndbox/{axis}'))
@@ -67,34 +68,107 @@ def read_annotation(path):
             (x2 - x1) / width,
             (y2 - y1) / height,
         )))
-    return boxes, original_count - len(boxes), clipped_count
+    return boxes, original_count - len(boxes), clipped_count, object_names
 
 
-def prepare_dataset():
-    if DATA_YAML.is_file():
-        print(f'Using prepared data at {DATA_YAML}', flush=True)
-        return
+def source_manifest(data_root, splits):
+    original = data_root / 'openlogo'
+    manifest = {}
+    for split, ids in splits.items():
+        manifest[split] = {}
+        for image_id in ids:
+            files = {
+                'image': original / 'JPEGImages' / f'{image_id}.jpg',
+                'annotation': original / 'Annotations' / f'{image_id}.xml',
+            }
+            manifest[split][image_id] = {}
+            for kind, path in files.items():
+                stat = path.stat()
+                manifest[split][image_id][kind] = {
+                    'size': stat.st_size,
+                    'mtime_ns': stat.st_mtime_ns,
+                }
+    return manifest
 
+
+def prepared_dataset_is_valid(dataset, splits, sources):
+    try:
+        manifest = json.loads((dataset / 'preparation.json').read_text(encoding='utf-8'))
+        config = json.loads((dataset / 'data.yaml').read_text(encoding='utf-8'))
+        names = manifest['class_names']
+        if (
+            manifest['version'] != PREPARATION_VERSION
+            or manifest['classes'] != len(names)
+            or names != sorted(set(names))
+            or manifest['image_ids'] != splits
+            or manifest['sources'] != sources
+            or config != {
+                'path': dataset.as_posix(),
+                'train': 'images/train',
+                'val': 'images/val',
+                'names': names,
+            }
+        ):
+            return False
+
+        for split, ids in splits.items():
+            expected_images = {f'{image_id}.jpg' for image_id in ids}
+            expected_labels = {f'{image_id}.txt' for image_id in ids}
+            images = dataset / 'images' / split
+            labels = dataset / 'labels' / split
+            if (
+                not images.is_dir()
+                or not labels.is_dir()
+                or {path.name for path in images.iterdir()} != expected_images
+                or {path.name for path in labels.iterdir()} != expected_labels
+            ):
+                return False
+            for image_id in ids:
+                prepared = images / f'{image_id}.jpg'
+                if (
+                    not prepared.is_file()
+                    or not (labels / f'{image_id}.txt').is_file()
+                    or prepared.stat().st_size != sources[split][image_id]['image']['size']
+                ):
+                    return False
+        return True
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def prepare_dataset(data_root=ROOT):
+    data_root = Path(data_root).expanduser().resolve()
+    original = data_root / 'openlogo'
+    split_root = data_root / 'supervised_imageset'
+    dataset = data_root / 'dataset_yolo'
     splits = {}
     all_ids = set()
-    for split, expected in EXPECTED_SIZES.items():
-        ids = (ROOT / 'supervised_imageset' / f'{split}.txt').read_text().split()
+    for split in ('train', 'val'):
+        expected = EXPECTED_SIZES[split]
+        ids = (split_root / f'{split}.txt').read_text(encoding='utf-8').split()
         unique = set(ids)
         if len(ids) != expected or len(unique) != expected or all_ids & unique:
             raise ValueError(f'Invalid official {split} split')
         splits[split] = ids
         all_ids.update(unique)
 
+    sources = source_manifest(data_root, splits)
+    if prepared_dataset_is_valid(dataset, splits, sources):
+        print(f'Reusing prepared data at {dataset / "data.yaml"}', flush=True)
+        return dataset / 'data.yaml'
+
     annotations = {}
-    class_names = set()
+    train_names = set()
+    val_ids = set(splits['val'])
     split_stats = {}
     for split, ids in splits.items():
         counts = Counter()
         for image_id in ids:
-            xml = ORIGINAL / 'Annotations' / f'{image_id}.xml'
-            boxes, discarded, clipped = read_annotation(xml)
-            annotations[image_id] = boxes
-            class_names.update(name for name, _ in boxes)
+            xml = original / 'Annotations' / f'{image_id}.xml'
+            boxes, discarded, clipped, object_names = read_annotation(xml)
+            annotations[image_id] = (boxes, object_names)
+            if split == 'train':
+                train_names.update(name for name, _ in boxes)
             counts['boxes'] += len(boxes)
             counts['discarded_boxes'] += discarded
             counts['clipped_boxes'] += clipped
@@ -102,36 +176,155 @@ def prepare_dataset():
         split_stats[split] = {'images': len(ids), **counts}
         print(f'{split}: {split_stats[split]}', flush=True)
 
-    names = sorted(class_names)
+    if not train_names:
+        raise ValueError('Training annotations contain no usable object classes.')
+    names = sorted(train_names)
     class_index = {name: i for i, name in enumerate(names)}
-    train_names = {name for image_id in splits['train'] for name, _ in annotations[image_id]}
-    print(f'{len(names)} classes total; {len(train_names)} present in train.', flush=True)
+    for image_id, (_, object_names) in annotations.items():
+        if image_id in val_ids:
+            unknown = sorted(object_names - train_names)
+            if unknown:
+                raise ValueError(
+                    f'Validation annotation {image_id} contains class(es) absent from training: '
+                    f'{", ".join(unknown)}'
+                )
 
-    for split, ids in splits.items():
-        images = DATASET / 'images' / split
-        labels = DATASET / 'labels' / split
-        images.mkdir(parents=True, exist_ok=True)
-        labels.mkdir(parents=True, exist_ok=True)
-        for image_id in ids:
-            source = ORIGINAL / 'JPEGImages' / f'{image_id}.jpg'
-            shutil.copyfile(source, images / source.name)
-            rows = [
-                f'{class_index[name]} ' + ' '.join(f'{value:.8f}' for value in box)
-                for name, box in annotations[image_id]
-            ]
-            (labels / f'{image_id}.txt').write_text(''.join(row + '\n' for row in rows), encoding='ascii')
-        print(f'Prepared {len(ids):,} image/label pairs for {split}.', flush=True)
+    data_root.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix='.dataset_yolo-staging-', dir=data_root))
+    try:
+        for split, ids in splits.items():
+            images = staging / 'images' / split
+            labels = staging / 'labels' / split
+            images.mkdir(parents=True)
+            labels.mkdir(parents=True)
+            for image_id in ids:
+                source = original / 'JPEGImages' / f'{image_id}.jpg'
+                shutil.copyfile(source, images / source.name)
+                boxes, _ = annotations[image_id]
+                rows = [
+                    f'{class_index[name]} ' + ' '.join(f'{value:.8f}' for value in box)
+                    for name, box in boxes
+                ]
+                (labels / f'{image_id}.txt').write_text(
+                    ''.join(row + '\n' for row in rows), encoding='ascii'
+                )
+            print(f'Prepared {len(ids):,} image/label pairs for {split}.', flush=True)
 
-    summary = {'classes': len(names), 'classes_present_in_train': len(train_names), 'splits': split_stats}
-    (DATASET / 'preparation.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
-    config = {
-        'path': DATASET.as_posix(),
-        **{split: f'images/{split}' for split in splits},
-        'names': names,
-    }
-    pending_yaml = DATA_YAML.with_suffix('.tmp')
-    pending_yaml.write_text(json.dumps(config, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    pending_yaml.replace(DATA_YAML)
+        summary = {
+            'version': PREPARATION_VERSION,
+            'classes': len(names),
+            'class_names': names,
+            'image_ids': splits,
+            'sources': sources,
+            'splits': split_stats,
+        }
+        (staging / 'preparation.json').write_text(
+            json.dumps(summary, indent=2) + '\n', encoding='utf-8'
+        )
+        config = {
+            'path': dataset.as_posix(),
+            **{split: f'images/{split}' for split in splits},
+            'names': names,
+        }
+        (staging / 'data.yaml').write_text(
+            json.dumps(config, ensure_ascii=False, indent=2) + '\n', encoding='utf-8'
+        )
+
+        backup = None
+        if dataset.exists():
+            backup = Path(tempfile.mkdtemp(prefix='.dataset_yolo-backup-', dir=data_root))
+            backup.rmdir()
+            dataset.rename(backup)
+        try:
+            staging.rename(dataset)
+        except OSError:
+            if backup is not None:
+                backup.rename(dataset)
+            raise
+        if backup is not None:
+            shutil.rmtree(backup)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+
+    print(f'{len(names)} classes present in train.', flush=True)
+    return dataset / 'data.yaml'
+
+
+def prepare_test_split(data_root, dataset, names):
+    data_root = Path(data_root).expanduser().resolve()
+    dataset = Path(dataset).expanduser().resolve()
+    ids = (data_root / 'supervised_imageset' / 'test.txt').read_text(
+        encoding='utf-8'
+    ).split()
+    unique = set(ids)
+    expected = EXPECTED_SIZES['test']
+    if len(ids) != expected or len(unique) != expected:
+        raise ValueError('Invalid official test split')
+    train_val_ids = set()
+    for split in ('train', 'val'):
+        train_val_ids.update(
+            (data_root / 'supervised_imageset' / f'{split}.txt')
+            .read_text(encoding='utf-8').split()
+        )
+    if train_val_ids & unique:
+        raise ValueError('Invalid official test split: overlaps train or validation')
+
+    class_index = {name: index for index, name in enumerate(names)}
+    annotations = {}
+    for image_id in ids:
+        xml = data_root / 'openlogo' / 'Annotations' / f'{image_id}.xml'
+        boxes, _, _, object_names = read_annotation(xml)
+        unknown = sorted(object_names - class_index.keys())
+        if unknown:
+            raise ValueError(
+                f'Test annotation {image_id} contains class(es) absent from training: '
+                f'{", ".join(unknown)}'
+            )
+        annotations[image_id] = boxes
+
+    images = dataset / 'images' / 'test'
+    labels = dataset / 'labels' / 'test'
+    images.mkdir(parents=True, exist_ok=True)
+    labels.mkdir(parents=True, exist_ok=True)
+    for image_id in ids:
+        source = data_root / 'openlogo' / 'JPEGImages' / f'{image_id}.jpg'
+        shutil.copyfile(source, images / source.name)
+        rows = [
+            f'{class_index[name]} ' + ' '.join(f'{value:.8f}' for value in box)
+            for name, box in annotations[image_id]
+        ]
+        (labels / f'{image_id}.txt').write_text(
+            ''.join(row + '\n' for row in rows), encoding='ascii'
+        )
+    print(f'Prepared {len(ids):,} image/label pairs for final test evaluation.', flush=True)
+
+
+def evaluate_test(data_root, data_yaml, checkpoint, train_args, device_override=None):
+    dataset = Path(data_yaml).resolve().parent
+    config = json.loads(Path(data_yaml).read_text(encoding='utf-8'))
+    prepare_test_split(data_root, dataset, config['names'])
+    test_config = dict(config)
+    test_config['test'] = 'images/test'
+    with tempfile.TemporaryDirectory(prefix='.openlogo-test-config-', dir=data_root) as temp:
+        test_yaml = Path(temp) / 'data.yaml'
+        test_yaml.write_text(json.dumps(test_config, indent=2) + '\n', encoding='utf-8')
+
+        from ultralytics import YOLO
+
+        test_model = YOLO(str(checkpoint))
+        test_metrics = test_model.val(
+            data=str(test_yaml), split='test',
+            device=device_override if device_override is not None else train_args.device,
+            imgsz=train_args.imgsz, batch=train_args.batch, workers=train_args.workers,
+            project=str(Path(checkpoint).resolve().parent.parent), name='test',
+            plots=True, verbose=False,
+        )
+    results = {key: float(value) for key, value in test_metrics.results_dict.items()}
+    (Path(test_metrics.save_dir) / 'test_metrics.json').write_text(
+        json.dumps(results, indent=2) + '\n', encoding='utf-8'
+    )
+    print(f'Test metrics: {results}', flush=True)
 
 
 def resolve_weights(value):
@@ -151,7 +344,7 @@ def resolve_cache(value):
     return {'false': False, 'true': True, 'ram': 'ram', 'disk': 'disk'}[value.lower()]
 
 
-def train(args):
+def train(args, data_yaml):
     os.environ.setdefault('YOLO_CONFIG_DIR', str(ROOT / '.ultralytics'))
     os.environ.setdefault('MPLCONFIGDIR', str(ROOT / '.matplotlib'))
     from ultralytics import YOLO, settings
@@ -170,7 +363,7 @@ def train(args):
     else:
         model = YOLO(resolve_weights(args.weights))
         model.train(
-            data=str(DATA_YAML), device=args.device, epochs=args.epochs, batch=args.batch,
+            data=str(data_yaml), device=args.device or '0', epochs=args.epochs, batch=args.batch,
             imgsz=args.imgsz, workers=args.workers, project=str(RUNS), name=args.name,
             seed=42, amp=True, cache=resolve_cache(args.cache), patience=args.patience,
             cos_lr=args.cos_lr, cls_pw=args.cls_pw, fraction=args.fraction, plots=True,
@@ -178,22 +371,20 @@ def train(args):
             mosaic=args.mosaic, close_mosaic=args.close_mosaic, val=args.val, time=args.time,
             **AUG_PRESETS[args.aug],
         )
-    best = model.trainer.best
-    test_metrics = YOLO(best).val(
-        data=str(DATA_YAML), split='test', device=args.device, imgsz=args.imgsz,
-        batch=args.batch, workers=args.workers,
-        project=str(model.trainer.save_dir), name='test', plots=True, verbose=False,
-    )
-    results = {key: float(value) for key, value in test_metrics.results_dict.items()}
-    (test_metrics.save_dir / 'test_metrics.json').write_text(
-        json.dumps(results, indent=2) + '\n', encoding='utf-8'
-    )
-    print(f'Test metrics: {results}', flush=True)
+    if args.eval_test:
+        best = Path(model.trainer.best)
+        if not best.is_file():
+            raise FileNotFoundError(f'No best checkpoint available for test evaluation: {best}')
+        evaluate_test(
+            args.data_root, data_yaml, best, model.trainer.args, args.device
+        )
 
 
-def main():
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prepare-only', action='store_true')
+    parser.add_argument('--data-root', type=Path, default=ROOT,
+                        help='downloaded OpenLogo root (same default as the downloader)')
     parser.add_argument(
         '--weights', default='yolo11s.pt',
         help='checkpoint path, weights/<name>, or an official asset name to download',
@@ -204,10 +395,11 @@ def main():
                         help='960 keeps more small logos (12%% under 32 px vs 26%% at 640) but costs ~2.2x')
     parser.add_argument('--batch', type=int, default=8, help='8 at 640 uses ~5 GB of the 8 GB card')
     parser.add_argument('--workers', type=int, default=8)
-    parser.add_argument('--device', default='0')
+    parser.add_argument('--device', default=None,
+                        help='training/evaluation device (defaults to 0 for new training)')
     parser.add_argument('--cache', default='false', help="true/ram/disk; ram needs >16 GB")
     parser.add_argument('--time', type=float, default=1.8,
-                        help='hard wall-clock stop in hours for the training loop (final eval runs after)')
+                        help='training wall-clock limit in hours; test evaluation is opt-in with --eval-test')
     parser.add_argument('--patience', type=int, default=40, help='only meaningful with --val')
     parser.add_argument('--optimizer', default='AdamW',
                         help="'auto' picks lr=0.002*5/(4+nc)=2.8e-05 at nc=352, far too slow here")
@@ -218,8 +410,10 @@ def main():
     parser.add_argument('--mosaic', type=float, default=0.2,
                         help='mosaic needs 4 decodes per sample; 0.2 keeps the I/O cost low')
     parser.add_argument('--close-mosaic', dest='close_mosaic', type=int, default=3)
-    parser.add_argument('--val', action='store_true', default=False,
-                        help='validate every epoch (costs ~90 s/epoch); off = validate only at the end')
+    parser.add_argument('--val', dest='val', action='store_true', default=True,
+                        help='validate every epoch for checkpoint selection (default)')
+    parser.add_argument('--no-val', dest='val', action='store_false',
+                        help='disable per-epoch validation')
     parser.add_argument('--fraction', type=float, default=1.0,
                         help='train on a random fraction of the split, e.g. 0.25 for a pilot run')
     parser.add_argument('--cos-lr', dest='cos_lr', action='store_true', default=True)
@@ -229,11 +423,20 @@ def main():
     parser.add_argument('--aug', choices=sorted(AUG_PRESETS), default='logo')
     parser.add_argument('--resume', action='store_true',
                         help='continue runs/<name>/weights/last.pt (all other args are read from it)')
+    parser.add_argument('--eval-test', action='store_true',
+                        help='explicitly evaluate the held-out test split after training/resume')
     parser.add_argument('--name', default='logo_2h')
+    return parser
+
+
+def main():
+    parser = build_parser()
     args = parser.parse_args()
-    prepare_dataset()
+    if args.prepare_only and args.eval_test:
+        parser.error('--eval-test requires training or --resume; it cannot be used with --prepare-only')
+    data_yaml = prepare_dataset(args.data_root)
     if not args.prepare_only:
-        train(args)
+        train(args, data_yaml)
 
 
 if __name__ == '__main__':
