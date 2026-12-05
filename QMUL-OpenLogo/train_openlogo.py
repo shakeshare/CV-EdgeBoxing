@@ -344,6 +344,16 @@ def resolve_cache(value):
     return {'false': False, 'true': True, 'ram': 'ram', 'disk': 'disk'}[value.lower()]
 
 
+def resume_overrides(args):
+    """Pass only explicitly supplied limits: omitted flags keep the checkpoint's values."""
+    overrides = {}
+    if getattr(args, 'patience', None) is not None:
+        overrides['patience'] = args.patience
+    if getattr(args, 'time', None) is not None:
+        overrides['time'] = args.time
+    return overrides
+
+
 def train(args, data_yaml):
     os.environ.setdefault('YOLO_CONFIG_DIR', str(ROOT / '.ultralytics'))
     os.environ.setdefault('MPLCONFIGDIR', str(ROOT / '.matplotlib'))
@@ -359,16 +369,18 @@ def train(args, data_yaml):
         if not last.is_file():
             raise FileNotFoundError(f'Nothing to resume at {last}')
         model = YOLO(str(last))
-        model.train(resume=True)
+        model.train(resume=True, **resume_overrides(args))
     else:
         model = YOLO(resolve_weights(args.weights))
         model.train(
             data=str(data_yaml), device=args.device or '0', epochs=args.epochs, batch=args.batch,
             imgsz=args.imgsz, workers=args.workers, project=str(RUNS), name=args.name,
-            seed=42, amp=True, cache=resolve_cache(args.cache), patience=args.patience,
+            seed=42, amp=True, cache=resolve_cache(args.cache),
+            patience=40 if args.patience is None else args.patience,
             cos_lr=args.cos_lr, cls_pw=args.cls_pw, fraction=args.fraction, plots=True,
             optimizer=args.optimizer, lr0=args.lr0, nbs=args.nbs, warmup_epochs=args.warmup,
-            mosaic=args.mosaic, close_mosaic=args.close_mosaic, val=args.val, time=args.time,
+            mosaic=args.mosaic, close_mosaic=args.close_mosaic, val=args.val,
+            time=1.8 if args.time is None else args.time,
             **AUG_PRESETS[args.aug],
         )
     if args.eval_test:
@@ -398,9 +410,12 @@ def build_parser():
     parser.add_argument('--device', default=None,
                         help='training/evaluation device (defaults to 0 for new training)')
     parser.add_argument('--cache', default='false', help="true/ram/disk; ram needs >16 GB")
-    parser.add_argument('--time', type=float, default=1.8,
-                        help='training wall-clock limit in hours; test evaluation is opt-in with --eval-test')
-    parser.add_argument('--patience', type=int, default=40, help='only meaningful with --val')
+    parser.add_argument('--time', type=float, default=None,
+                        help='training wall-clock limit in hours (default 1.8; on --resume, omitted keeps the '
+                             'checkpoint value); test evaluation is opt-in with --eval-test')
+    parser.add_argument('--patience', type=int, default=None,
+                        help='epochs without val improvement before stopping (default 40; on --resume, omitted '
+                             'keeps the checkpoint value)')
     parser.add_argument('--optimizer', default='AdamW',
                         help="'auto' picks lr=0.002*5/(4+nc)=2.8e-05 at nc=352, far too slow here")
     parser.add_argument('--lr0', type=float, default=0.002, help='AdamW LR for a short schedule')

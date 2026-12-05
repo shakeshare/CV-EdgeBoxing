@@ -135,7 +135,7 @@ def test_explicit_test_evaluation_uses_source_root_and_saved_training_settings(
             self.trainer = SimpleNamespace(best=best_checkpoint, args=saved_args)
 
         def train(self, **kwargs):
-            assert kwargs == {"resume": True}
+            assert kwargs == {"resume": True, "time": 0}
 
         def val(self, **kwargs):
             captured.update(kwargs)
@@ -202,7 +202,7 @@ def test_resume_does_not_evaluate_test_without_opt_in(tmp_path, monkeypatch):
             self.trainer = SimpleNamespace(best="unused", args=SimpleNamespace())
 
         def train(self, **kwargs):
-            assert kwargs == {"resume": True}
+            assert kwargs == {"resume": True, "time": 0}
 
     monkeypatch.setitem(
         sys.modules, "ultralytics",
@@ -213,6 +213,34 @@ def test_resume_does_not_evaluate_test_without_opt_in(tmp_path, monkeypatch):
     )
 
     train_openlogo.train(args, tmp_path / "dataset_yolo" / "data.yaml")
+
+
+def test_resume_passes_explicit_patience_and_time(tmp_path, monkeypatch):
+    weights = tmp_path / "runs" / "resume-check" / "weights"
+    weights.mkdir(parents=True)
+    (weights / "last.pt").write_bytes(b"synthetic checkpoint")
+    monkeypatch.setattr(train_openlogo, "RUNS", tmp_path / "runs")
+    captured = {}
+
+    class FakeModel:
+        def __init__(self, checkpoint):
+            self.trainer = SimpleNamespace(best="unused", args=SimpleNamespace())
+
+        def train(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setitem(
+        sys.modules, "ultralytics",
+        SimpleNamespace(YOLO=FakeModel, settings=SimpleNamespace(update=lambda _: None)),
+    )
+    args = SimpleNamespace(
+        time=47.2, patience=10, resume=True, name="resume-check", eval_test=False,
+        device=None,
+    )
+
+    train_openlogo.train(args, tmp_path / "dataset_yolo" / "data.yaml")
+
+    assert captured == {"resume": True, "patience": 10, "time": 47.2}
 
 
 def test_downloader_and_trainer_defaults_share_data_root():

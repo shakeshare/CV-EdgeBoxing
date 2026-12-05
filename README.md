@@ -81,6 +81,11 @@ python QMUL-OpenLogo/train_openlogo.py --epochs 150 --eval-test
 python QMUL-OpenLogo/train_openlogo.py --resume --name logo_2h --eval-test
 ```
 
+On `--resume`, the checkpoint supplies the training settings. Pass `--patience` or `--time` only when
+the limit must change; supplied values override the checkpoint, and omitted flags keep its values. A
+wall-clock limit is counted from the start of the current invocation, so pass the remaining budget to
+enforce a total limit across a stop and resume.
+
 Use the same `--data-root /data/QMUL-OpenLogo` option on the trainer when the downloader used a
 custom `--output`. Prepared YOLO files are safely regenerated in the derived `dataset_yolo`
 directory; the downloaded source images and annotations are left untouched.
