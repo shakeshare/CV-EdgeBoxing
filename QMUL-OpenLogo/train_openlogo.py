@@ -44,8 +44,33 @@ AUG_PRESETS = {
 EXPLICIT_TRAIN_ARGS = frozenset({
     'data', 'device', 'epochs', 'batch', 'imgsz', 'workers', 'project', 'name', 'seed', 'amp',
     'cache', 'patience', 'cos_lr', 'cls_pw', 'fraction', 'plots', 'optimizer', 'lr0', 'nbs',
-    'warmup_epochs', 'mosaic', 'close_mosaic', 'val', 'time', 'weight_decay',
+    'warmup_epochs', 'mosaic', 'close_mosaic', 'val', 'time', 'weight_decay', 'trainer',
 })
+BEST_METRICS = ('mAP50-95', 'mAP50')
+
+
+def map50_trainer_class():
+    """Build a DetectionTrainer that selects best.pt and stopping by mAP50 instead of mAP50-95.
+
+    Ultralytics weights the fitness score as [0, 0, 0, 1] over [P, R, mAP50, mAP50-95], so its
+    checkpoints track localisation quality. Overriding validate() replaces that score for both the
+    best-checkpoint comparison and the early-stopping stopper, which keeps the two consistent.
+    """
+    from ultralytics.models.yolo.detect import DetectionTrainer
+
+    class MAP50Trainer(DetectionTrainer):
+        def validate(self):
+            metrics, fitness = super().validate()
+            if not metrics:
+                return metrics, fitness
+            fitness = float(metrics.get('metrics/mAP50(B)', fitness))
+            # Parent validate() already advanced best_fitness with the mAP50-95 score, so track our
+            # own high-water mark and overwrite it: mixing the two scales would skip or repeat saves.
+            self._map50_best = max(getattr(self, '_map50_best', fitness), fitness)
+            self.best_fitness = self._map50_best
+            return metrics, fitness
+
+    return MAP50Trainer
 
 
 def read_annotation(path):
@@ -389,6 +414,9 @@ def train(args, data_yaml):
         model.train(resume=True, **resume_overrides(args))
     else:
         model = YOLO(resolve_weights(args.weights))
+        best_metric_args = (
+            {'trainer': map50_trainer_class()} if args.best_metric == 'mAP50' else {}
+        )
         model.train(
             data=str(data_yaml), device=args.device or '0', epochs=args.epochs, batch=args.batch,
             imgsz=args.imgsz, workers=args.workers, project=str(RUNS), name=args.name,
@@ -399,6 +427,7 @@ def train(args, data_yaml):
             weight_decay=args.weight_decay,
             mosaic=args.mosaic, close_mosaic=args.close_mosaic, val=args.val,
             time=1.8 if args.time is None else args.time,
+            **best_metric_args,
             **AUG_PRESETS[args.aug],
         )
     if args.eval_test:
@@ -455,6 +484,8 @@ def build_parser():
                         help='inverse-frequency class-weight power in [0, 1]; 0.3-0.5 helps the long tail')
     parser.add_argument('--weight-decay', dest='weight_decay', type=float, default=0.0005,
                         help='L2 regularization; raise it (e.g. 0.001) when train mAP far exceeds val')
+    parser.add_argument('--best-metric', dest='best_metric', choices=list(BEST_METRICS), default='mAP50-95',
+                        help='validation score used for best.pt and early stopping (Ultralytics default: mAP50-95)')
     parser.add_argument('--aug', choices=sorted(AUG_PRESETS), default='logo')
     parser.add_argument('--resume', action='store_true',
                         help='continue runs/<name>/weights/last.pt (all other args are read from it)')

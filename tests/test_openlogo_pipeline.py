@@ -272,3 +272,40 @@ def test_weight_decay_is_configurable():
     args = train_openlogo.build_parser().parse_args(['--weight-decay', '0.001'])
     assert args.weight_decay == 0.001
     assert train_openlogo.build_parser().parse_args([]).weight_decay == 0.0005
+
+
+def test_best_metric_defaults_to_the_ultralytics_score():
+    assert train_openlogo.build_parser().parse_args([]).best_metric == 'mAP50-95'
+    assert train_openlogo.build_parser().parse_args(['--best-metric', 'mAP50']).best_metric == 'mAP50'
+
+
+def test_map50_trainer_scores_validate_by_map50(monkeypatch):
+    import types
+
+    class FakeDetectionTrainer:
+        def __init__(self):
+            self.best_fitness = None
+            self.scores = [(0.45, 0.30), (0.40, 0.28)]
+
+        def validate(self):
+            map50, map5095 = self.scores.pop(0)
+            # Mirrors the real validate(): it advances best_fitness with the mAP50-95 score first.
+            self.best_fitness = max(self.best_fitness or map5095, map5095)
+            return {'metrics/mAP50(B)': map50, 'metrics/mAP50-95(B)': map5095}, map5095
+
+    detect_module = types.ModuleType('ultralytics.models.yolo.detect')
+    detect_module.DetectionTrainer = FakeDetectionTrainer
+    for name in ('ultralytics', 'ultralytics.models', 'ultralytics.models.yolo'):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, 'ultralytics.models.yolo.detect', detect_module)
+
+    trainer = train_openlogo.map50_trainer_class()()
+
+    _, first = trainer.validate()
+    assert first == 0.45
+    assert trainer.best_fitness == 0.45
+
+    _, second = trainer.validate()
+    assert second == 0.40
+    # A worse epoch must not lower the mark that save_model and the stopper compare against.
+    assert trainer.best_fitness == 0.45

@@ -92,10 +92,13 @@ lettering. When validation mAP stops tracking the training split, fine-tune the 
 is meant for a short warm-started run. `--weight-decay` (default 0.0005) is the other lever: raise it
 when the training split scores far above validation.
 
+Ultralytics scores checkpoints with mAP50-95 only, so `best.pt` tracks localisation quality. Pass
+`--best-metric mAP50` to score `best.pt` and the early-stopping counter by mAP50 instead:
+
 ```bash
 python QMUL-OpenLogo/train_openlogo.py --weights QMUL-OpenLogo/runs/logo_2h/weights/best.pt \
-    --name logo_ft --aug logo_regularized --mosaic 0.6 --close-mosaic 4 --lr0 0.0005 --epochs 15 \
-    --weight-decay 0.005
+    --name logo_ft --aug logo_regularized --mosaic 0.6 --close-mosaic 3 --lr0 0.0005 --epochs 30 \
+    --patience 5 --weight-decay 0.005 --best-metric mAP50
 ```
 
 Use the same `--data-root /data/QMUL-OpenLogo` option on the trainer when the downloader used a
