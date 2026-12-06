@@ -249,3 +249,16 @@ def test_downloader_and_trainer_defaults_share_data_root():
     assert args.data_root.resolve() == download_qmul_openlogo.DEFAULT_OUTPUT.resolve()
     assert args.val is True
     assert args.eval_test is False
+
+
+def test_augmentation_presets_do_not_repeat_explicit_train_args():
+    for name, preset in train_openlogo.AUG_PRESETS.items():
+        assert not train_openlogo.EXPLICIT_TRAIN_ARGS & set(preset), name
+
+
+def test_regularized_preset_guards_against_memorisation():
+    preset = train_openlogo.AUG_PRESETS['logo_regularized']
+    baseline = train_openlogo.AUG_PRESETS['logo']
+    assert preset['scale'] > baseline['scale']
+    assert preset['mixup'] > 0 and preset['copy_paste'] > 0
+    assert 'logo_regularized' in train_openlogo.build_parser().format_help()

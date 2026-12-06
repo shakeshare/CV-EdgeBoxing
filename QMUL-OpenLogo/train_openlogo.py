@@ -27,8 +27,23 @@ AUG_PRESETS = {
         'degrees': 0.0, 'shear': 0.0, 'perspective': 0.0, 'mixup': 0.0,
         'copy_paste': 0.0, 'fliplr': 0.5,
     },
+    # For fine-tuning a checkpoint that already memorises its training split (train mAP far above val)
+    # more epochs cannot help, so widen the scale jitter and add light mixup/copy-paste regularisation.
+    'logo_regularized': {
+        'auto_augment': 'none', 'erasing': 0.1,
+        'hsv_h': 0.015, 'hsv_s': 0.4, 'hsv_v': 0.4, 'scale': 0.5, 'translate': 0.1,
+        'degrees': 0.0, 'shear': 0.0, 'perspective': 0.0, 'mixup': 0.05,
+        'copy_paste': 0.05, 'fliplr': 0.5,
+    },
     'ultralytics': {},
 }
+
+# train() passes these to model.train() explicitly, so the presets must not repeat them.
+EXPLICIT_TRAIN_ARGS = frozenset({
+    'data', 'device', 'epochs', 'batch', 'imgsz', 'workers', 'project', 'name', 'seed', 'amp',
+    'cache', 'patience', 'cos_lr', 'cls_pw', 'fraction', 'plots', 'optimizer', 'lr0', 'nbs',
+    'warmup_epochs', 'mosaic', 'close_mosaic', 'val', 'time',
+})
 
 
 def read_annotation(path):
