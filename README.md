@@ -88,8 +88,8 @@ enforce a total limit across a stop and resume.
 
 `--aug logo` (the default) keeps augmentation geometric because logos are rigid in shape, colour and
 lettering. When validation mAP stops tracking the training split, fine-tune the checkpoint with
-`--aug logo_regularized` instead of adding epochs; it widens the scale jitter and enables light
-mixup/copy-paste, and is meant for a short warm-started run:
+`--aug logo_regularized` instead of adding epochs; it widens the scale jitter, adds light mixup and
+mild erasing, and is meant for a short warm-started run:
 
 ```bash
 python QMUL-OpenLogo/train_openlogo.py --weights QMUL-OpenLogo/runs/logo_2h/weights/best.pt \

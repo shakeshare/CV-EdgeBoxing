@@ -260,5 +260,7 @@ def test_regularized_preset_guards_against_memorisation():
     preset = train_openlogo.AUG_PRESETS['logo_regularized']
     baseline = train_openlogo.AUG_PRESETS['logo']
     assert preset['scale'] > baseline['scale']
-    assert preset['mixup'] > 0 and preset['copy_paste'] > 0
+    assert preset['mixup'] > 0
+    # Ultralytics skips copy-paste for boxes without segmentation masks, so it must not be advertised.
+    assert preset['copy_paste'] == 0.0
     assert 'logo_regularized' in train_openlogo.build_parser().format_help()

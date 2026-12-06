@@ -28,12 +28,14 @@ AUG_PRESETS = {
         'copy_paste': 0.0, 'fliplr': 0.5,
     },
     # For fine-tuning a checkpoint that already memorises its training split (train mAP far above val)
-    # more epochs cannot help, so widen the scale jitter and add light mixup/copy-paste regularisation.
+    # more epochs cannot help, so widen the scale jitter and add light mixup regularisation.
+    # copy_paste stays 0: Ultralytics only applies it when instances carry segmentation masks, and
+    # the OpenLogo boxes have none.
     'logo_regularized': {
         'auto_augment': 'none', 'erasing': 0.1,
         'hsv_h': 0.015, 'hsv_s': 0.4, 'hsv_v': 0.4, 'scale': 0.5, 'translate': 0.1,
         'degrees': 0.0, 'shear': 0.0, 'perspective': 0.0, 'mixup': 0.05,
-        'copy_paste': 0.05, 'fliplr': 0.5,
+        'copy_paste': 0.0, 'fliplr': 0.5,
     },
     'ultralytics': {},
 }
