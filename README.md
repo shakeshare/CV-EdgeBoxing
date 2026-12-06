@@ -95,7 +95,7 @@ when the training split scores far above validation.
 ```bash
 python QMUL-OpenLogo/train_openlogo.py --weights QMUL-OpenLogo/runs/logo_2h/weights/best.pt \
     --name logo_ft --aug logo_regularized --mosaic 0.6 --close-mosaic 4 --lr0 0.0005 --epochs 15 \
-    --weight-decay 0.001
+    --weight-decay 0.005
 ```
 
 Use the same `--data-root /data/QMUL-OpenLogo` option on the trainer when the downloader used a
