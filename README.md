@@ -1,4 +1,4 @@
-# CV-EdgeBoxing
+﻿# CV-EdgeBoxing
 Collaborative computer vision project for machine-learning-based image edge detection and bounding-box annotation.
 
 ## From-scratch PyTorch detector
@@ -88,12 +88,14 @@ enforce a total limit across a stop and resume.
 
 `--aug logo` (the default) keeps augmentation geometric because logos are rigid in shape, colour and
 lettering. When validation mAP stops tracking the training split, fine-tune the checkpoint with
-`--aug logo_regularized` instead of adding epochs; it widens the scale jitter, adds light mixup and
-mild erasing, and is meant for a short warm-started run:
+`--aug logo_regularized` instead of adding epochs; it widens the scale jitter, adds light mixup, and
+is meant for a short warm-started run. `--weight-decay` (default 0.0005) is the other lever: raise it
+when the training split scores far above validation.
 
 ```bash
 python QMUL-OpenLogo/train_openlogo.py --weights QMUL-OpenLogo/runs/logo_2h/weights/best.pt \
-    --name logo_ft --aug logo_regularized --mosaic 0.6 --close-mosaic 10 --lr0 0.0005 --epochs 15
+    --name logo_ft --aug logo_regularized --mosaic 0.6 --close-mosaic 4 --lr0 0.0005 --epochs 15 \
+    --weight-decay 0.001
 ```
 
 Use the same `--data-root /data/QMUL-OpenLogo` option on the trainer when the downloader used a

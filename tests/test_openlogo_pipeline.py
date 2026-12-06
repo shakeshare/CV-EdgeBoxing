@@ -260,7 +260,15 @@ def test_regularized_preset_guards_against_memorisation():
     preset = train_openlogo.AUG_PRESETS['logo_regularized']
     baseline = train_openlogo.AUG_PRESETS['logo']
     assert preset['scale'] > baseline['scale']
+    assert preset['translate'] > baseline['translate']
     assert preset['mixup'] > 0
-    # Ultralytics skips copy-paste for boxes without segmentation masks, so it must not be advertised.
-    assert preset['copy_paste'] == 0.0
+    # Ultralytics applies erasing to classification and copy-paste to polygon labels only, so both
+    # must stay disabled for a box-only detection dataset.
+    assert preset['erasing'] == 0.0 and preset['copy_paste'] == 0.0
     assert 'logo_regularized' in train_openlogo.build_parser().format_help()
+
+
+def test_weight_decay_is_configurable():
+    args = train_openlogo.build_parser().parse_args(['--weight-decay', '0.001'])
+    assert args.weight_decay == 0.001
+    assert train_openlogo.build_parser().parse_args([]).weight_decay == 0.0005

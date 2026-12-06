@@ -29,10 +29,10 @@ AUG_PRESETS = {
     },
     # For fine-tuning a checkpoint that already memorises its training split (train mAP far above val)
     # more epochs cannot help, so widen the scale jitter and add light mixup regularisation.
-    # copy_paste stays 0: Ultralytics only applies it when instances carry segmentation masks, and
-    # the OpenLogo boxes have none.
+    # erasing and copy_paste stay 0: Ultralytics applies erasing only to classification and copy-paste
+    # only when instances carry polygon labels, so neither fires on detection boxes.
     'logo_regularized': {
-        'auto_augment': 'none', 'erasing': 0.1,
+        'auto_augment': 'none', 'erasing': 0.0,
         'hsv_h': 0.015, 'hsv_s': 0.4, 'hsv_v': 0.4, 'scale': 0.5, 'translate': 0.1,
         'degrees': 0.0, 'shear': 0.0, 'perspective': 0.0, 'mixup': 0.05,
         'copy_paste': 0.0, 'fliplr': 0.5,
@@ -44,7 +44,7 @@ AUG_PRESETS = {
 EXPLICIT_TRAIN_ARGS = frozenset({
     'data', 'device', 'epochs', 'batch', 'imgsz', 'workers', 'project', 'name', 'seed', 'amp',
     'cache', 'patience', 'cos_lr', 'cls_pw', 'fraction', 'plots', 'optimizer', 'lr0', 'nbs',
-    'warmup_epochs', 'mosaic', 'close_mosaic', 'val', 'time',
+    'warmup_epochs', 'mosaic', 'close_mosaic', 'val', 'time', 'weight_decay',
 })
 
 
@@ -396,6 +396,7 @@ def train(args, data_yaml):
             patience=40 if args.patience is None else args.patience,
             cos_lr=args.cos_lr, cls_pw=args.cls_pw, fraction=args.fraction, plots=True,
             optimizer=args.optimizer, lr0=args.lr0, nbs=args.nbs, warmup_epochs=args.warmup,
+            weight_decay=args.weight_decay,
             mosaic=args.mosaic, close_mosaic=args.close_mosaic, val=args.val,
             time=1.8 if args.time is None else args.time,
             **AUG_PRESETS[args.aug],
@@ -452,6 +453,8 @@ def build_parser():
     parser.add_argument('--no-cos-lr', dest='cos_lr', action='store_false')
     parser.add_argument('--cls-pw', dest='cls_pw', type=float, default=0.0,
                         help='inverse-frequency class-weight power in [0, 1]; 0.3-0.5 helps the long tail')
+    parser.add_argument('--weight-decay', dest='weight_decay', type=float, default=0.0005,
+                        help='L2 regularization; raise it (e.g. 0.001) when train mAP far exceeds val')
     parser.add_argument('--aug', choices=sorted(AUG_PRESETS), default='logo')
     parser.add_argument('--resume', action='store_true',
                         help='continue runs/<name>/weights/last.pt (all other args are read from it)')
