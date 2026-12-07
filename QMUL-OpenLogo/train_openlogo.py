@@ -66,11 +66,23 @@ def map50_trainer_class():
             fitness = float(metrics.get('metrics/mAP50(B)', fitness))
             # Parent validate() already advanced best_fitness with the mAP50-95 score, so track our
             # own high-water mark and overwrite it: mixing the two scales would skip or repeat saves.
-            self._map50_best = max(getattr(self, '_map50_best', fitness), fitness)
+            # A resumed run reloads best_fitness from the checkpoint, so seed the mark from it instead
+            # of restarting at the current epoch, which would overwrite best.pt with worse weights.
+            best = getattr(self, '_map50_best', None)
+            if best is None:
+                best = self.best_fitness if self.best_fitness is not None else fitness
+            self._map50_best = max(best, fitness)
             self.best_fitness = self._map50_best
             return metrics, fitness
 
     return MAP50Trainer
+
+
+def trainer_kwargs(args):
+    """Pass the mAP50 trainer only when requested, on both fresh runs and --resume."""
+    if getattr(args, 'best_metric', 'mAP50-95') == 'mAP50':
+        return {'trainer': map50_trainer_class()}
+    return {}
 
 
 def read_annotation(path):
@@ -411,12 +423,9 @@ def train(args, data_yaml):
         if not last.is_file():
             raise FileNotFoundError(f'Nothing to resume at {last}')
         model = YOLO(str(last))
-        model.train(resume=True, **resume_overrides(args))
+        model.train(resume=True, **trainer_kwargs(args), **resume_overrides(args))
     else:
         model = YOLO(resolve_weights(args.weights))
-        best_metric_args = (
-            {'trainer': map50_trainer_class()} if args.best_metric == 'mAP50' else {}
-        )
         model.train(
             data=str(data_yaml), device=args.device or '0', epochs=args.epochs, batch=args.batch,
             imgsz=args.imgsz, workers=args.workers, project=str(RUNS), name=args.name,
@@ -427,7 +436,7 @@ def train(args, data_yaml):
             weight_decay=args.weight_decay,
             mosaic=args.mosaic, close_mosaic=args.close_mosaic, val=args.val,
             time=1.8 if args.time is None else args.time,
-            **best_metric_args,
+            **trainer_kwargs(args),
             **AUG_PRESETS[args.aug],
         )
     if args.eval_test:

@@ -243,6 +243,70 @@ def test_resume_passes_explicit_patience_and_time(tmp_path, monkeypatch):
     assert captured == {"resume": True, "patience": 10, "time": 47.2}
 
 
+def test_resume_keeps_the_map50_trainer(tmp_path, monkeypatch):
+    weights = tmp_path / "runs" / "resume-map50" / "weights"
+    weights.mkdir(parents=True)
+    (weights / "last.pt").write_bytes(b"synthetic checkpoint")
+    monkeypatch.setattr(train_openlogo, "RUNS", tmp_path / "runs")
+    captured = {}
+
+    class FakeTrainer:
+        def __init__(self, overrides=None, _callbacks=None):
+            self.best_fitness = None
+
+        def validate(self):
+            return {'metrics/mAP50(B)': 0.47}, 0.31
+
+    class FakeModel:
+        def __init__(self, checkpoint):
+            self.trainer = SimpleNamespace(best="unused", args=SimpleNamespace())
+
+        def train(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setitem(
+        sys.modules, "ultralytics",
+        SimpleNamespace(YOLO=FakeModel, settings=SimpleNamespace(update=lambda _: None)),
+    )
+    monkeypatch.setattr(train_openlogo, 'map50_trainer_class', lambda: FakeTrainer)
+
+    args = SimpleNamespace(
+        resume=True, name="resume-map50", eval_test=False, device=None, best_metric='mAP50',
+        time=None, patience=None,
+    )
+
+    train_openlogo.train(args, tmp_path / "dataset_yolo" / "data.yaml")
+
+    # Without this the resumed trainer falls back to mAP50-95 while the checkpoint stored an mAP50
+    # best_fitness, so `best_fitness == fitness` never matches and best.pt stops updating.
+    assert captured == {"resume": True, "trainer": FakeTrainer}
+
+
+def test_map50_trainer_seeds_best_fitness_from_checkpoint(monkeypatch):
+    import types
+
+    class FakeDetectionTrainer:
+        def __init__(self):
+            self.best_fitness = 0.45  # reloaded from the checkpoint by _load_checkpoint_state
+            self.scores = [(0.40, 0.29), (0.50, 0.33)]
+
+        def validate(self):
+            map50, map5095 = self.scores.pop(0)
+            return {'metrics/mAP50(B)': map50, 'metrics/mAP50-95(B)': map5095}, map5095
+
+    detect_module = types.ModuleType('ultralytics.models.yolo.detect')
+    detect_module.DetectionTrainer = FakeDetectionTrainer
+    for name in ('ultralytics', 'ultralytics.models', 'ultralytics.models.yolo'):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, 'ultralytics.models.yolo.detect', detect_module)
+
+    trainer = train_openlogo.map50_trainer_class()()
+    trainer.validate()  # a worse epoch must not lower the mark, or best.pt gets overwritten
+    assert trainer.best_fitness == 0.45
+    trainer.validate()
+    assert trainer.best_fitness == 0.50
+
+
 def test_downloader_and_trainer_defaults_share_data_root():
     assert download_qmul_openlogo.DEFAULT_OUTPUT.resolve() == train_openlogo.ROOT.resolve()
     args = train_openlogo.build_parser().parse_args([])
